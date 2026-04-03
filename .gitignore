@@ -1,0 +1,34 @@
+# Python bytecode / cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build / test / tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets / local env
+.env
+
+# macOS metadata
+.DS_Store
+
+# Runtime logs
+logs/
+*.log
+
+# Local generated artifacts
+cache/*.json
+cache/*.png
+cache/.DS_Store
+
+# Temporary files
+tmp/
+*.tmp

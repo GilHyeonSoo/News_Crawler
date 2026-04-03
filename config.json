@@ -1,0 +1,24 @@
+{
+  "api": {
+    "client_id": "Am20P5oTnpXdCIxMU8kk",
+    "client_secret": "ahkDEdr4sd"
+  },
+  "keywords": [
+    "인공지능",
+    "반도체",
+    "주식시장",
+    "엔터",
+    "연애",
+    "딘딘",
+    "전쟁"
+  ],
+  "search_options": {
+    "display": 10,
+    "sort": "date",
+    "start": 1,
+    "sources": [
+      "naver",
+      "google"
+    ]
+  }
+}
