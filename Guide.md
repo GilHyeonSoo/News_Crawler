@@ -2,8 +2,8 @@
 
 ## 1) 목표
 
-- 매일 `19:00 ~ 다음날 05:00` 구간에서 `2시간 간격`으로 뉴스 수집 및 저장
-- 실행 시각 예시(KST): `19:00, 21:00, 23:00, 01:00, 03:00, 05:00`
+- 매일 `20:00 ~ 다음날 06:00` 구간에서 `2시간 간격`으로 뉴스 수집 및 저장
+- 실행 시각 예시(KST): `20:00, 22:00, 00:00, 02:00, 04:00, 06:00`
 - DB에 같은 기사가 반복 저장되는 문제를 최소화
 - 실패/재실행이 있어도 데이터 정합성이 깨지지 않는 구조(idempotent) 확보
 
@@ -14,7 +14,7 @@
 현재 구조에서 중복이 생기는 핵심 원인:
 
 1. 시간 범위 겹침
-- 지금 필터는 `어제 19:00 ~ 오늘 06:00` 고정 범위라, 2시간마다 실행하면 같은 기사를 계속 다시 읽게 됨.
+- 지금 필터는 `어제 20:00 ~ 오늘 06:00` 고정 범위라, 2시간마다 실행하면 같은 기사를 계속 다시 읽게 됨.
 
 2. 멀티 소스 중복
 - Google RSS, Naver API에서 동일 기사가 서로 다른 URL/제목 형태로 중복 유입됨.
@@ -97,11 +97,11 @@ URL이 달라도 사실상 같은 기사인 경우를 위한 단계:
 
 ---
 
-## 4) 배치 스케줄 구조 (19:00~05:00, 2시간)
+## 4) 배치 스케줄 구조 (20:00~06:00, 2시간)
 
 ## 4.1 가장 중요한 변경
 
-현재처럼 "고정 시간 창(어제 19:00~오늘 06:00)"이 아니라,  
+현재처럼 "고정 시간 창(어제 20:00~오늘 06:00)"이 아니라,  
 "마지막 성공 실행 시각 이후" 기준으로 증분 수집해야 함.
 
 권장 윈도우:
@@ -145,8 +145,12 @@ on public.pipeline_runs (pipeline_name, started_at desc);
 `cron` 예시:
 
 ```cron
-0 19,21,23 * * * /usr/bin/flock -n /tmp/news_pipeline.lock /usr/bin/python3 /path/main.py >> /path/logs/pipeline.log 2>&1
-0 1,3,5 * * * /usr/bin/flock -n /tmp/news_pipeline.lock /usr/bin/python3 /path/main.py >> /path/logs/pipeline.log 2>&1
+# 2시간 간격 수집
+0 20,22 * * * /usr/bin/flock -n /tmp/news_pipeline.lock /usr/bin/python3 /path/main.py collect >> /path/logs/collect.log 2>&1
+0 0,2,4,6 * * * /usr/bin/flock -n /tmp/news_pipeline.lock /usr/bin/python3 /path/main.py collect >> /path/logs/collect.log 2>&1
+
+# 06:10 최종 처리
+10 6 * * * /usr/bin/flock -n /tmp/news_pipeline.lock /usr/bin/python3 /path/main.py finalize >> /path/logs/finalize.log 2>&1
 ```
 
 주의:

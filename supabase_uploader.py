@@ -270,6 +270,8 @@ def finish_pipeline_run(run_id: Optional[int], status: str, error_message: str =
 def get_incremental_window_kst(
     pipeline_name: str = "unified_crawler",
     overlap_minutes: int = 10,
+    start_hour: int = 20,
+    end_hour: int = 6,
 ) -> tuple[datetime, datetime, bool]:
     """
     KST 기준 증분 수집 시간창을 계산합니다.
@@ -290,13 +292,13 @@ def get_incremental_window_kst(
         return window_start, now_kst, True
 
     # 최초 실행 fallback:
-    # - 19시 이후: 오늘 19:00
-    # - 06시 이전: 전날 19:00
+    # - start_hour(기본 20) 이후: 다음 브리핑용 시작 시각
+    # - end_hour(기본 06) 이전(포함): 전날 start_hour
     # - 그 외 시간: 최근 2시간
-    if now_kst.hour >= 19:
-        window_start = now_kst.replace(hour=19, minute=0, second=0, microsecond=0)
-    elif now_kst.hour < 6:
-        window_start = (now_kst - timedelta(days=1)).replace(hour=19, minute=0, second=0, microsecond=0)
+    if now_kst.hour >= start_hour:
+        window_start = now_kst.replace(hour=start_hour, minute=0, second=0, microsecond=0)
+    elif now_kst.hour <= end_hour:
+        window_start = (now_kst - timedelta(days=1)).replace(hour=start_hour, minute=0, second=0, microsecond=0)
     else:
         window_start = now_kst - timedelta(hours=2)
 

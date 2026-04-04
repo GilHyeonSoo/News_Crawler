@@ -171,9 +171,20 @@ Supabase가 구축되면 현재 로컬 `.json` 캐시로 저장되는 데이터�
 
 ---
 
-## 5. 운영 실행 가이드라인 (초기화 -> 수동 실행 -> 자동화)
+## 5. 운영 실행 가이드라인 (야간 누적 수집 + 아침 일괄 처리)
 
-### 5.1 DB 초기화 (선택)
+### 5.1 파이프라인 모드
+
+- `python main.py collect`
+  - 수집만 수행
+  - DB 즉시 적재 없이 `cache/staging/<briefing_date>.json`에 누적
+- `python main.py finalize [--date YYYY-MM-DD]`
+  - 누적(staging) 데이터를 한 번에 클러스터링
+  - 그 이후 DB 적재 수행
+- `python main.py full`
+  - 기존 일괄 모드(수집 -> 클러스터링)
+
+### 5.2 DB 초기화 (선택)
 
 기존 적재 데이터를 비우고 처음부터 다시 시작하려면:
 
@@ -181,7 +192,7 @@ Supabase가 구축되면 현재 로컬 `.json` 캐시로 저장되는 데이터�
 truncate table public.articles, public.pipeline_runs restart identity cascade;
 ```
 
-### 5.2 필수 선행 작업
+### 5.3 필수 선행 작업
 
 1. `pipeline_runs` 테이블 생성 SQL 실행
 - 파일: `sql/pipeline_runs.sql`
@@ -190,19 +201,31 @@ truncate table public.articles, public.pipeline_runs restart identity cascade;
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
 - (선택) `PIPELINE_NAME`, `PIPELINE_WINDOW_OVERLAP_MINUTES`, `PIPELINE_LOCK_FILE`
+- (선택) `PIPELINE_COLLECTION_START_HOUR=20`, `PIPELINE_COLLECTION_END_HOUR=6`
+- (선택) `COLLECTOR_PIPELINE_NAME`, `FINALIZER_PIPELINE_NAME`
 
-### 5.3 수동 1회 실행 (권장)
+### 5.4 수동 점검 실행 (권장)
+
+수집 1회:
 
 ```bash
 cd /Users/apple/Desktop/News
-python3 main.py
+python3 main.py collect
 ```
 
-### 5.4 수동 실행 결과 확인
+최종 처리 1회:
+
+```bash
+cd /Users/apple/Desktop/News
+python3 main.py finalize
+```
+
+### 5.5 수동 실행 결과 확인
 
 로컬 아티팩트:
 
-- `cache/crawled_merged_news.json`
+- `cache/staging/<briefing_date>.json` (누적 수집본)
+- `cache/crawled_merged_news.json` (finalize 입력 병합본)
 - `cache/clustered_result.json`
 - `cache/similarity_debug_log.json`
 
@@ -217,7 +240,12 @@ order by id desc
 limit 20;
 ```
 
-### 5.5 자동 스케줄 등록 (KST 기준 2시간 간격)
+### 5.6 자동 스케줄 등록 (KST 기준)
+
+목표 스케줄:
+
+- 수집(collect): `20:00, 22:00, 00:00, 02:00, 04:00, 06:00`
+- 최종처리(finalize): `06:10`
 
 로그 디렉터리 생성:
 
@@ -232,7 +260,12 @@ SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 CRON_TZ=Asia/Seoul
 
-0 1,3,5,19,21,23 * * * /usr/bin/flock -n /tmp/news_main_pipeline.lock /bin/bash -lc 'cd /Users/apple/Desktop/News && /usr/bin/python3 main.py >> /Users/apple/Desktop/News/logs/pipeline.log 2>&1'
+# 2시간 간격 누적 수집
+0 20,22 * * * /usr/bin/flock -n /tmp/news_main_pipeline.lock /bin/bash -lc 'cd /Users/apple/Desktop/News && /usr/bin/python3 main.py collect >> /Users/apple/Desktop/News/logs/collect.log 2>&1'
+0 0,2,4,6 * * * /usr/bin/flock -n /tmp/news_main_pipeline.lock /bin/bash -lc 'cd /Users/apple/Desktop/News && /usr/bin/python3 main.py collect >> /Users/apple/Desktop/News/logs/collect.log 2>&1'
+
+# 06:10 최종 일괄 처리
+10 6 * * * /usr/bin/flock -n /tmp/news_main_pipeline.lock /bin/bash -lc 'cd /Users/apple/Desktop/News && /usr/bin/python3 main.py finalize >> /Users/apple/Desktop/News/logs/finalize.log 2>&1'
 ```
 
 적용 확인:
@@ -241,16 +274,17 @@ CRON_TZ=Asia/Seoul
 crontab -l
 ```
 
-### 5.6 모니터링
+### 5.7 모니터링
 
 실시간 로그 확인:
 
 ```bash
-tail -f /Users/apple/Desktop/News/logs/pipeline.log
+tail -f /Users/apple/Desktop/News/logs/collect.log
+tail -f /Users/apple/Desktop/News/logs/finalize.log
 ```
 
 운영 중 이슈 확인:
 
-- 같은 시간대에 잡이 겹치는지 (`flock` 경고 로그)
-- `pipeline_runs.status='failed'`가 반복되는지
-- `articles` 증가량이 비정상적으로 급증/급감하는지
+- 같은 시간대 잡 겹침 여부 (`flock` 경고)
+- `pipeline_runs.status='failed'` 반복 여부
+- `staging` 누적 건수와 최종 `articles` 적재 건수 차이

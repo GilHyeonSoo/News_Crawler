@@ -28,6 +28,8 @@ logs/
 cache/*.json
 cache/*.png
 cache/.DS_Store
+cache/staging/*.json
+cache/staging/archive/*.json
 
 # Temporary files
 tmp/

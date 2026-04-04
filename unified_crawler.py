@@ -14,6 +14,7 @@ from urllib.parse import quote
 import pytz
 from datetime import datetime, timedelta
 from dateutil import parser as date_parser
+from typing import Optional, Tuple
 
 # 앞서 만든 강력한 스크래퍼 재활용 (없으면 단순 BS4 폴백)
 try:
@@ -285,40 +286,73 @@ def acquire_process_lock(lock_path: str):
         return None
 
 
-def run_pipeline(keywords: list[str]):
+def run_pipeline(
+    keywords: list[str],
+    pipeline_name: Optional[str] = None,
+    overlap_minutes: Optional[int] = None,
+    explicit_window: Optional[Tuple[datetime, datetime]] = None,
+    out_path: Optional[str] = "cache/crawled_merged_news.json",
+    upload_to_db: bool = True,
+    record_run: bool = True,
+) -> dict:
     """여러 지정한 키워드로 통합 파이프라인을 실행합니다."""
     logging.info("=" * 60)
     logging.info(f"🚀 핵심 뉴스 통합 크롤링 묶음 파이프라인 시작 (키워드: {', '.join(keywords)})")
     logging.info("=" * 60)
-    pipeline_name = os.environ.get("PIPELINE_NAME", "unified_crawler").strip() or "unified_crawler"
-    overlap_minutes = int(os.environ.get("PIPELINE_WINDOW_OVERLAP_MINUTES", "10"))
+
+    pipeline_name = (
+        pipeline_name
+        or os.environ.get("PIPELINE_NAME", "unified_crawler").strip()
+        or "unified_crawler"
+    )
+    if overlap_minutes is None:
+        overlap_minutes = int(os.environ.get("PIPELINE_WINDOW_OVERLAP_MINUTES", "10"))
+
+    start_hour = int(os.environ.get("PIPELINE_COLLECTION_START_HOUR", "20"))
+    end_hour = int(os.environ.get("PIPELINE_COLLECTION_END_HOUR", "6"))
     kst = pytz.timezone("Asia/Seoul")
 
-    # A) 증분 시간창 계산 (last_success 기반, 없으면 기본 시간창)
-    if get_incremental_window_kst is not None:
+    # A) 시간창 계산 (명시값 > 증분 계산)
+    if explicit_window is not None:
+        window_start, window_end = explicit_window
+        if window_start.tzinfo is None:
+            window_start = kst.localize(window_start)
+        else:
+            window_start = window_start.astimezone(kst)
+        if window_end.tzinfo is None:
+            window_end = kst.localize(window_end)
+        else:
+            window_end = window_end.astimezone(kst)
+        used_last_success = False
+        window_source = "explicit"
+    elif get_incremental_window_kst is not None:
         window_start, window_end, used_last_success = get_incremental_window_kst(
             pipeline_name=pipeline_name,
             overlap_minutes=overlap_minutes,
+            start_hour=start_hour,
+            end_hour=end_hour,
         )
+        window_source = "last_success" if used_last_success else "fallback"
     else:
         now_kst = datetime.now(kst)
-        if now_kst.hour >= 19:
-            window_start = now_kst.replace(hour=19, minute=0, second=0, microsecond=0)
-        elif now_kst.hour < 6:
-            window_start = (now_kst - timedelta(days=1)).replace(hour=19, minute=0, second=0, microsecond=0)
+        if now_kst.hour >= start_hour:
+            window_start = now_kst.replace(hour=start_hour, minute=0, second=0, microsecond=0)
+        elif now_kst.hour <= end_hour:
+            window_start = (now_kst - timedelta(days=1)).replace(hour=start_hour, minute=0, second=0, microsecond=0)
         else:
             window_start = now_kst - timedelta(hours=2)
         window_end = now_kst
         used_last_success = False
+        window_source = "fallback_no_supabase"
 
     logging.info(
         "🕒 수집 시간창(KST): "
         f"{window_start.isoformat()} ~ {window_end.isoformat()} "
-        f"(기준: {'last_success' if used_last_success else 'fallback'})"
+        f"(기준: {window_source})"
     )
 
     run_id = None
-    if start_pipeline_run is not None:
+    if record_run and start_pipeline_run is not None:
         run_id = start_pipeline_run(
             pipeline_name=pipeline_name,
             window_start=window_start.astimezone(pytz.UTC),
@@ -376,10 +410,6 @@ def run_pipeline(keywords: list[str]):
             f"({dropped_count}건 제거)"
         )
 
-        # 8. 최종 결과 캐싱
-        os.makedirs("cache", exist_ok=True)
-        out_path = "cache/crawled_merged_news.json"
-
         final_data = {
             "meta": {
                 "source": "unified_pipeline",
@@ -387,41 +417,52 @@ def run_pipeline(keywords: list[str]):
                 "description": "다중 키워드로 수집된 통합 뉴스 데이터",
                 "window_start_kst": window_start.isoformat(),
                 "window_end_kst": window_end.isoformat(),
-                "window_source": "last_success" if used_last_success else "fallback",
+                "window_source": window_source,
             },
             "articles": final_news_with_text,
         }
 
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(final_data, f, ensure_ascii=False, indent=2)
-        logging.info(
-            f"💾 파이프라인 데이터 구축 최종 완료! \n"
-            f"전체 {len(final_news_with_text)}건의 데이터가 '{out_path}'에 저장되었습니다."
-        )
-
-        # 9. Supabase 업로드 (환경변수 미설정 시 자동 스킵)
-        if upload_articles_to_supabase is None:
-            logging.warning("supabase_uploader 모듈을 찾지 못해 DB 업로드를 건너뜁니다.")
+        # 8. 결과 캐시 저장 (옵션)
+        if out_path:
+            out_dir = os.path.dirname(out_path) or "."
+            os.makedirs(out_dir, exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump(final_data, f, ensure_ascii=False, indent=2)
+            logging.info(
+                f"💾 파이프라인 데이터 구축 최종 완료! \n"
+                f"전체 {len(final_news_with_text)}건의 데이터가 '{out_path}'에 저장되었습니다."
+            )
         else:
-            upload_result = upload_articles_to_supabase(final_news_with_text)
-            if upload_result.get("enabled"):
-                logging.info(
-                    "🗄️ Supabase 업로드 완료: "
-                    f"{upload_result.get('uploaded', 0)}건 "
-                    f"(준비된 row: {upload_result.get('prepared', 0)}건)"
-                )
-            else:
-                logging.info(
-                    "ℹ️ SUPABASE_URL 또는 SUPABASE_SERVICE_ROLE_KEY가 없어 "
-                    "DB 업로드를 건너뜁니다."
-                )
+            logging.info("💾 out_path 미지정으로 파일 저장은 건너뜁니다.")
 
-        if finish_pipeline_run is not None:
+        # 9. Supabase 업로드 (옵션)
+        if upload_to_db:
+            if upload_articles_to_supabase is None:
+                logging.warning("supabase_uploader 모듈을 찾지 못해 DB 업로드를 건너뜁니다.")
+            else:
+                upload_result = upload_articles_to_supabase(final_news_with_text)
+                if upload_result.get("enabled"):
+                    logging.info(
+                        "🗄️ Supabase 업로드 완료: "
+                        f"{upload_result.get('uploaded', 0)}건 "
+                        f"(준비된 row: {upload_result.get('prepared', 0)}건)"
+                    )
+                else:
+                    logging.info(
+                        "ℹ️ SUPABASE_URL 또는 SUPABASE_SERVICE_ROLE_KEY가 없어 "
+                        "DB 업로드를 건너뜁니다."
+                    )
+        else:
+            logging.info("🗄️ 이번 실행은 upload_to_db=False 설정으로 DB 업로드를 건너뜁니다.")
+
+        if record_run and finish_pipeline_run is not None:
             finish_pipeline_run(run_id=run_id, status="success")
+
+        return final_data
 
     except Exception as e:
         logging.exception(f"파이프라인 실행 실패: {e}")
-        if finish_pipeline_run is not None:
+        if record_run and finish_pipeline_run is not None:
             finish_pipeline_run(run_id=run_id, status="failed", error_message=str(e))
         raise
 
